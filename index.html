@@ -255,6 +255,17 @@ function offenMap(){
   S.best.filter(function(o){return o.status==='offen'}).forEach(function(o){(o.zeilen||[]).forEach(function(z){m[z.id]=(m[z.id]||0)+Number(z.menge||0)})});
   return m;
 }
+/* Eine offene Bestellung deckt einen Artikel nur ab, solange sie unterwegs ist oder die Meldung aus der Zeit bis zur Lieferung stammt.
+   Wird er danach (nach dem Liefertag) erneut knapp/leer gemeldet, gehört er wieder in den Vorschlag, auch wenn der Wareneingang nie gebucht wurde. */
+function blockiert(a){
+  var now=new Date(),g=a.geprueft?new Date(a.geprueft):null;
+  return S.best.some(function(o){
+    if(o.status!=='offen'||!(o.zeilen||[]).some(function(z){return z.id===a.id}))return false;
+    if(!o.lieferung)return true;
+    var ende=parseDay(o.lieferung);ende.setDate(ende.getDate()+1);
+    return now<ende||!g||g<ende;
+  });
+}
 function liste(cc){
   var offen=offenMap(),lines=[],ungeprueft=[],ohneMenge=[],aktiv=[];
   var extras=[];
@@ -262,7 +273,7 @@ function liste(cc){
   sorted(aktiv).forEach(function(a){
     if(needsCheck(a))ungeprueft.push(a);
     if(a.status!=='knapp'&&a.status!=='leer')return;
-    if(offen[a.id])return;
+    if(blockiert(a))return;
     var m=menge(a);
     if(m==null){ohneMenge.push(a);lines.push({a:a,standard:null,menge:S.override[a.id]!=null?S.override[a.id]:0,ohne:true});return}
     var v=S.override[a.id]!=null?S.override[a.id]:m;
@@ -375,6 +386,9 @@ function viewBestellen(){
   var v=liste(true),nd=nextDelivery(new Date()),html='';
   html+='<div class="note">Vorschlag für Chefs Culinar (Kd.-Nr. '+KUNDENNR+'): alle Artikel, die als <b>knapp</b> oder <b>leer</b> gemeldet sind und noch nicht bestellt wurden, jeweils in der Standardmenge. '+(nd?'Bestellung bis '+fdate(nd.schluss)+', '+SCHLUSS_STUNDE+':00 Uhr, dann Lieferung '+fdate(nd.lieferung)+'.':'')+'</div>';
   if(v.ungeprueft.length)html+='<div class="note warn"><b>'+v.ungeprueft.length+' CC-Artikel sind in dieser Runde noch nicht geprüft.</b> Mach die Prüfung bitte erst unter „Prüfen“ fertig, sonst fehlen sie im Vorschlag.</div>';
+  var heute0=new Date();heute0.setHours(0,0,0,0);
+  var haengt=S.best.filter(function(o){return o.status==='offen'&&o.lieferung&&parseDay(o.lieferung)<heute0});
+  if(haengt.length)html+='<div class="note warn"><b>Noch offen, obwohl die Lieferung fällig war:</b> '+haengt.map(function(o){return 'Bestellung vom '+fdate(new Date(o.datum),{day:'2-digit',month:'2-digit'})}).join(', ')+'. Bitte unten „Lieferung gebucht“ tippen, sonst bleiben diese Artikel hier ausgeblendet, solange sie nicht neu gemeldet werden.</div>';
   if(v.ohneMenge.length)html+='<div class="note"><b>Keine Standardmenge hinterlegt:</b> '+v.ohneMenge.map(function(a){return esc(a.name)}).join(', ')+'. Trag die Menge direkt in der Liste ein, sonst wird der Artikel nicht mitbestellt.</div>';
   if(!v.lines.length)html+='<div class="empty">Aktuell ist nichts nachzubestellen.</div>';
   else{
@@ -384,7 +398,7 @@ function viewBestellen(){
       var a=l.a;
       if(a.lager!==cur){cur=a.lager;html+='<tr><td colspan="4" style="background:var(--surface2);font-family:var(--display);font-size:12px;letter-spacing:.1em;text-transform:uppercase">'+esc(cur)+'</td></tr>'}
       var s=(a.preis||0)*l.menge;net+=s;brut+=s*(1+(a.ust||7)/100);
-      html+='<tr><td><div class="nm">'+esc(ln(a))+'</div><div class="sub">'+esc(nrtxt(a))+' · '+esc(a.einheit)+(l.extra&&a.extra.anlass?' · '+esc(a.extra.anlass):'')+(l.ohne?' · Menge eintragen':'')+(a.anmerkung?' · '+esc(a.anmerkung):'')+'</div></td><td>'+(l.extra?'<span class="pill sonder">Sonderbedarf</span>':'<span class="pill '+a.status+'">'+STAT[a.status]+'</span>')+'</td>'+
+      html+='<tr><td><div class="nm">'+esc(ln(a))+'</div><div class="sub">'+esc(nrtxt(a))+' · '+esc(a.einheit)+(l.extra&&a.extra.anlass?' · '+esc(a.extra.anlass):'')+(l.ohne?' · Menge eintragen':'')+(v.offen[a.id]?' · in offener Bestellung: '+nf(v.offen[a.id]):'')+(a.anmerkung?' · '+esc(a.anmerkung):'')+'</div></td><td>'+(l.extra?'<span class="pill sonder">Sonderbedarf</span>':'<span class="pill '+a.status+'">'+STAT[a.status]+'</span>')+'</td>'+
         '<td class="r"><input class="ovr" id="o-'+esc(a.id)+'" type="number" inputmode="decimal" min="0" step="'+(Number(a.schritt)||1)+'" value="'+l.menge+'" data-id="'+esc(a.id)+'" aria-label="Menge '+esc(a.name)+'"></td>'+
         '<td class="r" id="p-'+esc(a.id)+'">'+eur(s)+'</td></tr>';
     });
