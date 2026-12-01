@@ -183,7 +183,6 @@ textarea.txt{width:100%;min-height:260px;font-family:var(--font);font-size:15px;
       <h1>Bestand prüfen und bestellen</h1>
     </div>
     <div class="topgrid">
-      <div class="deadline" id="deadline">Bestellschluss wird berechnet…</div>
       <div class="who"><label for="who">Wer prüft gerade?</label><input id="who" type="text" placeholder="Vorname" autocomplete="off"></div>
     </div>
   </header>
@@ -201,7 +200,8 @@ var LAGER=['Kühlung','Tiefkühl','Obst & Gemüse','Brot & Frisch','Trockenlager
 var FRISCH=['Kühlung','Obst & Gemüse','Brot & Frisch'];
 var KANAELE=['CC','Supermarkt','Anderer'];
 var KLABEL={CC:'Chefs Culinar',Supermarkt:'Supermarkt',Anderer:'Andere Lieferanten'};
-var GH={Bestellen:['cc','Zum Bestellen (Chefs Culinar)','montags bis 10 Uhr prüfen'],Getränke:['gk','Getränke','montags bis 10 Uhr prüfen'],Backen:['bk','Backen (Konditorei)','montags bis 10 Uhr prüfen']};
+var GH={Bestellen:['cc','Küche','montags bis 10 Uhr prüfen'],Backen:['bk','Backen (Konditorei)','montags bis 10 Uhr prüfen'],Bar:['gk','Bar','montags bis 10 Uhr prüfen']};
+var BARKAT=['Getränke alkoholisch','Getränke alkoholfrei','Obst & Gemüse','Trockenlager','Sirup','Eisartikel','To-go'];
 var ln=function(a){return a.langname||a.name};
 var nrtxt=function(a){return a.nr||(a.kanal==='CC'?(a.hinweis?'CC-Nr. unbekannt, '+a.hinweis:'CC-Nr. fehlt'):'')};
 var LIEFERTAGE=[2,4];       // Dienstag, Donnerstag
@@ -223,7 +223,13 @@ function sorted(arr){return arr.slice().sort(function(a,b){var ga=a.kanal==='CC'
 
 /* ---------- Regeln ---------- */
 function rhythmus(a){return a.rhythmus==='mo+mi'?'mo+mi':'mo'}
-function gruppe(a){var b=a.bereich==='Einkaufen'?'':a.bereich;return b||(a.kanal==='Anderer'?'Getränke':'Bestellen')}
+function gruppe(a){var b=a.bereich==='Einkaufen'?'':(a.bereich==='Getränke'?'Bar':a.bereich);return b||(a.kanal==='Anderer'?'Bar':'Bestellen')}
+/* Ein Artikel kann in mehreren Bereichen geprüft werden (z. B. Mascarpone in Küche und Backen); Bestand und Meldung bleiben dieselben. */
+function inGruppe(a,g){return gruppe(a)===g||(a.bereiche||[]).indexOf(g)>=0}
+/* Unterteilung innerhalb eines Bereichs: in der Bar nach Bar-Kategorie, sonst nach Lagerort. */
+function unterteil(a,g){return g==='Bar'?(BARKAT.indexOf(a.barkat)>=0?a.barkat:'Sonstiges'):a.lager}
+function unterteile(g){return g==='Bar'?BARKAT.concat(['Sonstiges']):LAGER}
+function bezugsquelle(a){return a.lieferant||KLABEL[a.kanal]||a.kanal}
 function istStandard(a){return a.typ!=='besonders'}
 function rhythmusText(a){return rhythmus(a)==='mo+mi'?'Mo + Mi':'Mo'}
 function menge(a){return a.menge!=null?a.menge:(a.soll!=null?a.soll:null)}
@@ -316,17 +322,6 @@ function hintBar(key){
   first.insertAdjacentHTML('beforeend','<button type="button" class="xbtn" data-act="hint" data-k="'+key+'" data-v="hide" aria-label="Anleitung ausblenden">×</button>');
 }
 function renderHead(){
-  var now=new Date(),nd=nextDelivery(now),nc=nextCheck(now),el=$('#deadline'),h='',urgent=false;
-  if(nc){
-    var offenCC=S.ready?liste(true).ungeprueft.length:0;
-    var hrs0=(nc.frist-now)/3600000;
-    urgent=offenCC>0&&hrs0<2;
-    h='Bestand prüfen bis: <b>'+fdate(nc.frist)+', '+PRUEF_STUNDE+':00 Uhr</b>'+(nc.abgelaufen&&offenCC>0?' · Frist vorbei, '+offenCC+' CC-Artikel fehlen noch':(offenCC>0&&hrs0<2?' · gleich!':''));
-  }
-  if(nd)h+='<br><span class="muted">CC-Bestellschluss '+fdate(nd.schluss)+', '+SCHLUSS_STUNDE+':00 Uhr · Lieferung '+fdate(nd.lieferung)+'</span>';
-  h+='<br><span class="muted">Backen und Getränke ebenfalls montags prüfen</span>';
-  el.className='deadline'+(urgent?' urgent':'');
-  el.innerHTML=h;
   var cc=S.ready?liste(true):{lines:[]},sm=S.ready?liste(false):{lines:[]};
   var nex=S.ready?[...S.art.values()].filter(function(a){return a.extra&&a.aktiv!==false}).length:0;
   var tabs=[['pruefen','Prüfen',0],['besonders','Besonderes',nex],['bestellen','Bestellen',cc.lines.length+sm.lines.length],['artikel','Artikel',0]];
@@ -341,49 +336,48 @@ function rowHtml(a){
   // Ist die Prüfung dieser Runde noch offen (chk), gilt die alte Antwort nur als Hinweis und ist nicht vorgewählt.
   var cur=chk?null:st,pend=S.pend[a.id];
   var btn=function(k){return '<button class="tb '+k+(cur===k?' on':'')+(chk&&st===k?' prev':'')+'" type="button" data-act="set" data-id="'+esc(a.id)+'" data-s="'+k+'" aria-pressed="'+(cur===k)+'"'+dis+'>'+STAT[k]+'</button>'};
-  return '<div class="row'+(chk?' stale':'')+(S.keep[a.id]&&!chk?' done':'')+'" data-row="'+esc(a.id)+'"><div><div class="nm">'+esc(a.name)+'</div>'+(pend?'<div class="saving">'+(pend.fehler?'noch nicht gespeichert, neuer Versuch läuft':'wird gespeichert…')+'</div>':'')+'<div class="sub"><span class="kn">'+esc(KLABEL[a.kanal]||a.kanal)+'</span>'+esc(a.einheit)+' · <span class="age">'+wtxt+'</span>'+(offen?' · bestellt: '+nf(offen):'')+'</div>'+(schwelle(a)==null?'':'<div class="sub"><b>'+schwellenText(a)+'</b> (in der Einheit oben)</div>')+(a.anmerkung?'<div class="sub anm">Hinweis: '+esc(a.anmerkung)+'</div>':'')+'</div>'+
+  return '<div class="row'+(chk?' stale':'')+(S.keep[a.id]&&!chk?' done':'')+'" data-row="'+esc(a.id)+'"><div><div class="nm">'+esc(a.name)+'</div>'+(pend?'<div class="saving">'+(pend.fehler?'noch nicht gespeichert, neuer Versuch läuft':'wird gespeichert…')+'</div>':'')+'<div class="sub"><span class="kn">'+esc(bezugsquelle(a))+'</span>'+esc(a.einheit)+' · <span class="age">'+wtxt+'</span>'+(offen?' · bestellt: '+nf(offen):'')+'</div>'+(schwelle(a)==null?'':'<div class="sub"><b>'+schwellenText(a)+'</b> (in der Einheit oben)</div>')+(a.anmerkung?'<div class="sub anm">Hinweis: '+esc(a.anmerkung)+'</div>':'')+'</div>'+
     '<div class="tri">'+btn('ok')+btn('knapp')+btn('leer')+'</div></div>';
 }
 function filtered(){
   var q=S.q.trim().toLowerCase();
   return sorted([...S.art.values()].filter(function(a){
     if(a.aktiv===false||!istStandard(a))return false;
-    if(S.gruppe!=='Alle'&&gruppe(a)!==S.gruppe)return false;
+    if(S.gruppe!=='Alle'&&!inGruppe(a,S.gruppe))return false;
     if(S.lager==='Zu prüfen'){if(!needsCheck(a)&&!S.keep[a.id])return false}
     else if(S.lager==='Geprüft'){if(needsCheck(a))return false}
-    else if(S.lager!=='Alle'&&a.lager!==S.lager)return false;
+    else if(S.lager!=='Alle'&&unterteil(a,S.gruppe)!==S.lager)return false;
     return !q||String(a.name).toLowerCase().indexOf(q)>=0;
   }));
 }
 function listPruefen(){
-  var items=filtered();
+  var items=filtered(),g=S.gruppe,U=unterteile(g);
   if(!items.length)return '<div class="empty">'+(S.lager==='Zu prüfen'?'Alles geprüft. Gut gemacht!':'Keine Artikel gefunden.')+'</div>';
-  var out='',cur=null,cg=null;
+  items.sort(function(x,y){var d=U.indexOf(unterteil(x,g))-U.indexOf(unterteil(y,g));return d||String(x.name).localeCompare(String(y.name),'de')});
+  var gh=GH[g]||GH.Bestellen,out='<div class="gh '+gh[0]+'"><b>'+gh[1]+'</b><span>'+gh[2]+'</span></div>',cur=null;
   items.forEach(function(a){
-    var g=gruppe(a);
-    if(g!==cg){if(cur!==null)out+='</div>';cur=null;cg=g;var gh=GH[g]||GH.Bestellen;out+='<div class="gh '+gh[0]+'"><b>'+gh[1]+'</b><span>'+gh[2]+'</span></div>'}
-    var key=g+'|'+a.lager;
-    if(key!==cur){if(cur!==null)out+='</div>';cur=key;out+='<h2>'+esc(a.lager)+'</h2><div class="group">'}
+    var u=unterteil(a,g);
+    if(u!==cur){if(cur!==null)out+='</div>';cur=u;out+='<h2>'+esc(u)+'</h2><div class="group">'}
     out+=rowHtml(a);
   });
   return out+'</div>';
 }
 function viewPruefen(){
   var allAll=[...S.art.values()].filter(function(a){return a.aktiv!==false&&istStandard(a)});
-  var all=allAll.filter(function(a){return gruppe(a)===S.gruppe});
+  var all=allAll.filter(function(a){return inGruppe(a,S.gruppe)});
   var open=all.filter(needsCheck);
   var chips='<button class="chip" type="button" data-act="lager" data-l="Zu prüfen" aria-pressed="'+(S.lager==='Zu prüfen')+'">Zu prüfen <small>'+open.length+'</small></button>'+
     '<button class="chip" type="button" data-act="lager" data-l="Geprüft" aria-pressed="'+(S.lager==='Geprüft')+'">Geprüft <small>'+(all.length-open.length)+'</small></button>'+
     '<button class="chip" type="button" data-act="lager" data-l="Alle" aria-pressed="'+(S.lager==='Alle')+'">Alle <small>'+all.length+'</small></button>';
-  LAGER.forEach(function(l){
-    var it=all.filter(function(a){return a.lager===l});if(!it.length)return;
+  unterteile(S.gruppe).forEach(function(l){
+    var it=all.filter(function(a){return unterteil(a,S.gruppe)===l});if(!it.length)return;
     var o=it.filter(needsCheck).length;
     chips+='<button class="chip" type="button" data-act="lager" data-l="'+esc(l)+'" aria-pressed="'+(S.lager===l)+'">'+esc(l)+' <small>'+o+'/'+it.length+'</small></button>';
   });
   var restN=filtered().filter(needsCheck).length;
-  var gz=function(g){return allAll.filter(function(a){return gruppe(a)===g&&needsCheck(a)}).length};
+  var gz=function(g){return allAll.filter(function(a){return inGruppe(a,g)&&needsCheck(a)}).length};
   var tile=function(g,cls,titel,sub){var n=gz(g);return '<button class="gtile '+cls+'" type="button" data-act="gruppe" data-g="'+g+'" aria-pressed="'+(S.gruppe===g)+'"><span class="gt">'+titel+'</span><span class="gs">'+sub+'</span><span class="gn">'+(n?n+' noch offen':'alles geprüft')+'</span></button>'};
-  var gchips='<div class="gtiles" role="group" aria-label="Bereich wählen">'+tile('Bestellen','cc','Zum Bestellen','Chefs Culinar · montags bis 10 Uhr')+tile('Backen','bk','Backen','Konditorei · montags bis 10 Uhr')+tile('Getränke','gk','Getränke','montags bis 10 Uhr')+'</div>';
+  var gchips='<div class="gtiles" role="group" aria-label="Bereich wählen">'+tile('Bestellen','cc','Küche','Chefs Culinar · montags bis 10 Uhr')+tile('Backen','bk','Backen','Konditorei · montags bis 10 Uhr')+tile('Bar','gk','Bar','Getränke, Kaffee, Eis, To-go')+'</div>';
   $('#view').innerHTML='<div class="note"><b>So geht es:</b> Zu jedem Artikel eine Taste tippen. <b>Genug</b> = reicht locker bis zur nächsten Lieferung. <b>Knapp</b> = reicht nicht mehr lange, bitte nachbestellen. <b>Leer</b> = nichts mehr da. Die Taste wird sofort gespeichert, erledigte Artikel bekommen einen Haken. Vertippt? Einfach die richtige Taste tippen. Alle Bereiche montags bis 10 Uhr.</div>'+
     '<div class="bar"><span class="muted">Brauchst du etwas, das nicht zur Routine gehört?</span><button class="btn small" type="button" data-act="tab" data-tab="besonders">Besonderen Artikel hinzufügen</button></div>'+
     gchips+'<div class="fl">Innerhalb des Bereichs anzeigen</div><div class="chips sub">'+chips+'</div><div class="bar"><input id="q" type="search" placeholder="Artikel suchen" value="'+esc(S.q)+'" aria-label="Artikel suchen">'+
@@ -436,10 +430,11 @@ function orderHtml(o){
 function andereHtml(){
   var v=liste(false);
   if(!v.lines.length)return '';
-  var html='<h2>Getränke, Supermarkt und andere Lieferanten</h2><div class="note">Diese Artikel werden nicht bei Chefs Culinar bestellt. Wenn sie bestellt oder gekauft sind, „Besorgt“ tippen. Dann gelten sie wieder als <b>genug</b>.</div>';
-  KANAELE.filter(function(k){return k!=='CC'}).forEach(function(k){
-    var ls=v.lines.filter(function(l){return l.a.kanal===k});if(!ls.length)return;
-    html+='<div class="fl">'+esc(KLABEL[k]||k)+'</div><div class="group">'+ls.map(function(l){
+  var html='<h2>Andere Lieferanten und Supermarkt</h2><div class="note">Diese Artikel werden nicht bei Chefs Culinar bestellt, sondern beim jeweiligen Lieferanten. Wenn sie bestellt oder gekauft sind, „Besorgt“ tippen. Dann gelten sie wieder als <b>genug</b>.</div>';
+  var quellen=[];v.lines.forEach(function(l){var q=bezugsquelle(l.a);if(quellen.indexOf(q)<0)quellen.push(q)});
+  quellen.sort(function(x,y){return x.localeCompare(y,'de')}).forEach(function(k){
+    var ls=v.lines.filter(function(l){return bezugsquelle(l.a)===k});if(!ls.length)return;
+    html+='<div class="fl">'+esc(k)+'</div><div class="group">'+ls.map(function(l){
       var a=l.a;
       return '<div class="row"><div><div class="nm">'+nf(l.menge)+' × '+esc(ln(a))+' '+(l.extra?'<span class="pill sonder">Sonderbedarf</span>':'<span class="pill '+a.status+'">'+STAT[a.status]+'</span>')+'</div><div class="sub">'+esc(a.einheit)+(l.extra&&a.extra.anlass?' · '+esc(a.extra.anlass):'')+(a.anmerkung?' · '+esc(a.anmerkung):'')+'</div></div>'+
         '<button class="btn primary" type="button" data-act="gekauft" data-id="'+esc(a.id)+'"'+(S.canWrite&&!S.busy?'':' disabled')+'>Besorgt</button></div>';
@@ -497,7 +492,7 @@ function cardHtml(a){
   return '<article class="acard'+(a.aktiv===false?' off':'')+'"><div class="ah"><div class="nm">'+esc(a.name)+'</div><div class="fl2">'+fl+'</div></div>'+
     (ln(a)!==a.name?'<div class="sub">'+esc(ln(a))+'</div>':'')+
     '<div class="sub">'+esc(a.lager)+' · '+esc(a.einheit)+(a.nr?' · Nr. '+esc(a.nr):'')+'</div>'+
-    '<div class="kvs">'+kv('Bestellen bei',esc(KLABEL[a.kanal]||a.kanal))+kv('Knapp bei',schwelle(a)==null?'–':'≤ '+nf(schwelle(a)))+kv('Standardmenge',menge(a)==null?'–':nf(menge(a)))+kv('Prüfung',rhythmusText(a))+'</div>'+
+    '<div class="kvs">'+kv('Bestellen bei',esc(bezugsquelle(a)))+kv('Knapp bei',schwelle(a)==null?'–':'≤ '+nf(schwelle(a)))+kv('Standardmenge',menge(a)==null?'–':nf(menge(a)))+kv('Prüfung',rhythmusText(a))+'</div>'+
     (a.anmerkung?'<div class="sub anm">Hinweis: '+esc(a.anmerkung)+'</div>':'')+
     '<button class="btn" type="button" data-act="edit" data-id="'+esc(a.id)+'">Ändern</button></article>';
 }
@@ -543,7 +538,9 @@ function editor(a){
     '<label class="full">Name in der Abfrage<input id="e-name" value="'+esc(a.name)+'"></label>'+(neu?'':'<label class="full">Langbezeichnung für Bestell- und Einkaufsliste<input id="e-langname" value="'+esc(a.langname||'')+'"></label>')+'<label class="full">Hinweis (erscheint in Abfrage und Listen)<input id="e-anm" value="'+esc(a.anmerkung||'')+'"></label>'+
     '<label>Kanal<select id="e-kanal">'+opt(KANAELE,a.kanal)+'</select></label>'+
     '<label>Lagerort<select id="e-lager">'+opt(LAGER,a.lager)+'</select></label>'+
-    '<label class="full">Bereich in der Abfrage<select id="e-bereich">'+[['','Automatisch (nach Kanal)'],['Bestellen','Zum Bestellen'],['Backen','Backen (Konditorei)'],['Getränke','Getränke']].map(function(o){return '<option value="'+o[0]+'"'+((a.bereich||'')===o[0]?' selected':'')+'>'+o[1]+'</option>'}).join('')+'</select></label>'+
+    '<label class="full">Bereich in der Abfrage<select id="e-bereich">'+[['','Automatisch (nach Kanal)'],['Bestellen','Küche'],['Backen','Backen (Konditorei)'],['Bar','Bar']].map(function(o){var b=a.bereich==='Getränke'?'Bar':(a.bereich||'');return '<option value="'+o[0]+'"'+(b===o[0]?' selected':'')+'>'+o[1]+'</option>'}).join('')+'</select></label>'+
+    '<label class="full">Kategorie in der Bar<select id="e-barkat"><option value="">(nur für Bar-Artikel)</option>'+BARKAT.map(function(k){return '<option'+(a.barkat===k?' selected':'')+'>'+esc(k)+'</option>'}).join('')+'</select></label>'+
+    (neu?'':'<label class="full">Lieferant (wenn nicht Chefs Culinar)<input id="e-lieferant" value="'+esc(a.lieferant||'')+'"></label>')+
     '<label>Einheit beim Bestellen<input id="e-einheit" value="'+esc(a.einheit)+'"></label>'+
     (neu?'':'<label>Artikelnummer (CC)<input id="e-nr" value="'+esc(a.nr||'')+'"></label>')+
     '<label>Als knapp melden, wenn nur noch so viel da ist (in der Einheit oben)<input id="e-schwelle" type="number" inputmode="decimal" min="0" step="any" value="'+(schwelle(a)==null?'':schwelle(a))+'"></label>'+
@@ -634,9 +631,10 @@ async function bucheEingang(id){
 async function saveArtikel(id){
   var g=function(x){return document.getElementById(x)||{value:'',checked:x==='e-aktiv'||x==='e-ok'}};
   var name=g('e-name').value.trim();if(!name){toast('Bitte einen Namen eintragen.');return}
-  var data={name:name,langname:g('e-langname').value.trim()||null,anmerkung:g('e-anm').value.trim()||null,kanal:g('e-kanal').value,lager:g('e-lager').value,bereich:g('e-bereich').value,einheit:g('e-einheit').value.trim()||'Stück',nr:g('e-nr').value.trim()||null,
+  var data={name:name,langname:g('e-langname').value.trim()||null,anmerkung:g('e-anm').value.trim()||null,kanal:g('e-kanal').value,lager:g('e-lager').value,bereich:g('e-bereich').value,barkat:g('e-barkat').value||null,einheit:g('e-einheit').value.trim()||'Stück',nr:g('e-nr').value.trim()||null,
     menge:num(g('e-menge').value),schwelle:num(g('e-schwelle').value),preis:num(g('e-preis').value),typ:g('e-typ').value,rhythmus:g('e-rh').value||'mo',schritt:parseFloat(g('e-schritt').value)||1,
     notiz:g('e-notiz').value.trim(),aktiv:g('e-aktiv').checked,vorlaeufig:!g('e-ok').checked};
+  if(document.getElementById('e-lieferant'))data.lieferant=g('e-lieferant').value.trim()||null;
   try{
     if(id){await S.db.doc('artikel/'+id).update(data)}
     else{var nid='x'+Date.now().toString(36);await S.db.doc('artikel/'+nid).set(Object.assign({ust:7,status:null,geprueft:null,von:null},data))}
@@ -670,7 +668,7 @@ var actions={
   sonderadd:function(d){var a=S.art.get(d.id);if(a)sonderDialog(a)},
   sondersave:function(d){sonderSave(d.id||null)},
   sonderweg:async function(d){try{await S.db.doc('artikel/'+d.id).update({extra:null});toast('Von der Liste genommen')}catch(e){toast('Fehler: '+(e.message||e.code))}},
-  copyeinkauf:function(){var v=liste(false),L=[];KANAELE.filter(function(k){return k!=='CC'}).forEach(function(k){var ls=v.lines.filter(function(l){return l.a.kanal===k});if(ls.length){L.push((KLABEL[k]||k)+':');ls.forEach(function(l){L.push('- '+nf(l.menge)+' × '+ln(l.a)+' ('+l.a.einheit+')')});L.push('')}});copy(L.join('\n'))},
+  copyeinkauf:function(){var v=liste(false),L=[],Q=[];v.lines.forEach(function(l){var q=bezugsquelle(l.a);if(Q.indexOf(q)<0)Q.push(q)});Q.forEach(function(k){var ls=v.lines.filter(function(l){return bezugsquelle(l.a)===k});if(ls.length){L.push(k+':');ls.forEach(function(l){L.push('- '+nf(l.menge)+' × '+ln(l.a)+' ('+l.a.einheit+')')});L.push('')}});copy(L.join('\n'))},
   edit:function(d){var a=S.art.get(d.id);if(a)editor(a)},
   neu:function(){editor(null)},
   saveart:function(d){saveArtikel(d.id||null)},
