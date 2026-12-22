@@ -267,17 +267,9 @@ function offenMap(){
   S.best.filter(function(o){return o.status==='offen'}).forEach(function(o){(o.zeilen||[]).forEach(function(z){m[z.id]=(m[z.id]||0)+Number(z.menge||0)})});
   return m;
 }
-/* Eine offene Bestellung deckt einen Artikel nur ab, solange sie unterwegs ist oder die Meldung aus der Zeit bis zur Lieferung stammt.
-   Wird er danach (nach dem Liefertag) erneut knapp/leer gemeldet, gehört er wieder in den Vorschlag, auch wenn der Wareneingang nie gebucht wurde. */
-function blockiert(a){
-  var now=new Date(),g=a.geprueft?new Date(a.geprueft):null;
-  return S.best.some(function(o){
-    if(o.status!=='offen'||!(o.zeilen||[]).some(function(z){return z.id===a.id}))return false;
-    if(!o.lieferung)return true;
-    var ende=parseDay(o.lieferung);ende.setDate(ende.getDate()+1);
-    return now<ende||!g||g<ende;
-  });
-}
+/* Seit 22.12.2026: Eine aufgegebene Bestellung blockiert keinen Artikel mehr. Beim Freigeben werden die bestellten Artikel
+   zurückgesetzt (ungeprüft) und können sofort neu geprüft werden; "Lieferung gebucht" ist nur noch optional. */
+function blockiert(a){return false}
 function liste(cc){
   var offen=offenMap(),lines=[],ungeprueft=[],ohneMenge=[],aktiv=[];
   var extras=[];
@@ -389,8 +381,6 @@ function viewBestellen(){
   html+='<div class="note">Vorschlag für Chefs Culinar (Kd.-Nr. '+KUNDENNR+'): alle Artikel, die als <b>knapp</b> oder <b>leer</b> gemeldet sind und noch nicht bestellt wurden, jeweils in der Standardmenge. '+(nd?'Bestellung bis '+fdate(nd.schluss)+', '+SCHLUSS_STUNDE+':00 Uhr, dann Lieferung '+fdate(nd.lieferung)+'.':'')+'</div>';
   if(v.ungeprueft.length)html+='<div class="note warn"><b>'+v.ungeprueft.length+' CC-Artikel sind in dieser Runde noch nicht geprüft.</b> Mach die Prüfung bitte erst unter „Prüfen“ fertig, sonst fehlen sie im Vorschlag.</div>';
   var heute0=new Date();heute0.setHours(0,0,0,0);
-  var haengt=S.best.filter(function(o){return o.status==='offen'&&o.lieferung&&parseDay(o.lieferung)<heute0});
-  if(haengt.length)html+='<div class="note warn"><b>Noch offen, obwohl die Lieferung fällig war:</b> '+haengt.map(function(o){return 'Bestellung vom '+fdate(new Date(o.datum),{day:'2-digit',month:'2-digit'})}).join(', ')+'. Bitte unten „Lieferung gebucht“ tippen, sonst bleiben diese Artikel hier ausgeblendet, solange sie nicht neu gemeldet werden.</div>';
   if(v.ohneMenge.length)html+='<div class="note"><b>Ohne Standardmenge (gelb markiert), vorgeschlagen ist die „Knapp bei“-Menge oder 1:</b> '+v.ohneMenge.map(function(a){return esc(a.name)}).join(', ')+'. Bitte die Menge prüfen. Was du beim Freigeben einträgst, wird als Standardmenge gemerkt.</div>';
   var nullen=v.lines.filter(function(l){return !(l.menge>0)});
   if(nullen.length)html+='<div class="note warn"><b>Menge 0, wird nicht bestellt:</b> '+nullen.map(function(l){return esc(l.a.name)}).join(', ')+'.</div>';
@@ -413,7 +403,7 @@ function viewBestellen(){
   }
   html+=andereHtml();
   var offene=S.best.filter(function(o){return o.status==='offen'});
-  html+='<h2>Offene Bestellungen</h2><div class="group">'+(offene.length?offene.map(orderHtml).join(''):'<div class="empty">Keine offene Bestellung.</div>')+'</div>';
+  html+='<h2>Aufgegebene Bestellungen (Lieferung buchen ist optional)</h2><div class="group">'+(offene.length?offene.map(orderHtml).join(''):'<div class="empty">Keine offene Bestellung.</div>')+'</div>';
   var alt=S.best.filter(function(o){return o.status!=='offen'}).slice(0,6);
   if(alt.length)html+='<h2>Zuletzt abgeschlossen</h2><div class="group">'+alt.map(orderHtml).join('')+'</div>';
   $('#view').innerHTML=html;
@@ -604,7 +594,7 @@ async function freigeben(){
   var zeilen=lines.map(function(l){sum+=(l.a.preis||0)*l.menge;return {id:l.a.id,nr:l.a.nr||null,name:ln(l.a),einheit:l.a.einheit,menge:l.menge,preis:l.a.preis||0,ust:l.a.ust||7,meldung:l.extra?'sonder':l.a.status,lager:l.a.lager||null,anm:l.a.anmerkung||null}});
   var doc={datum:new Date().toISOString(),lieferung:nd?dayKey(nd.lieferung):null,von:S.who.trim(),status:'offen',summe:Math.round(sum*100)/100,zeilen:zeilen};
   S.busy=true;render();
-  try{var ref=S.db.collection('bestellungen').doc();await ref.set(doc);for(var i=0;i<lines.length;i++){if(lines[i].extra){try{await S.db.doc('artikel/'+lines[i].a.id).update({extra:null})}catch(e){}}else if(lines[i].ohne){try{await S.db.doc('artikel/'+lines[i].a.id).update({menge:lines[i].menge})}catch(e){}}}S.override={};S.busy=false;toast('Bestellung gespeichert. Jetzt bei CC aufgeben.');showText(Object.assign({id:ref.id},doc))}
+  try{var ref=S.db.collection('bestellungen').doc();await ref.set(doc);for(var i=0;i<lines.length;i++){if(lines[i].extra){try{await S.db.doc('artikel/'+lines[i].a.id).update({extra:null})}catch(e){}}else if(lines[i].ohne){try{await S.db.doc('artikel/'+lines[i].a.id).update({menge:lines[i].menge})}catch(e){}}}for(var k=0;k<lines.length;k++){if(!lines[k].extra){try{await S.db.doc('artikel/'+lines[k].a.id).update({status:null,geprueft:null,von:null})}catch(e){}}}S.override={};S.busy=false;toast('Bestellung gespeichert. Bestellte Artikel sind zurückgesetzt und können neu geprüft werden. Jetzt bei CC aufgeben.');showText(Object.assign({id:ref.id},doc))}
   catch(e){S.busy=false;toast('Konnte nicht speichern: '+(e.message||e.code))}
   render();
 }
