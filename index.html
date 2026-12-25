@@ -267,8 +267,8 @@ function offenMap(){
   S.best.filter(function(o){return o.status==='offen'}).forEach(function(o){(o.zeilen||[]).forEach(function(z){m[z.id]=(m[z.id]||0)+Number(z.menge||0)})});
   return m;
 }
-/* Seit 22.12.2026: Eine aufgegebene Bestellung blockiert keinen Artikel mehr. Beim Freigeben werden die bestellten Artikel
-   zurückgesetzt (ungeprüft) und können sofort neu geprüft werden; "Lieferung gebucht" ist nur noch optional. */
+/* Eine aufgegebene Bestellung blockiert keinen Artikel. Beim Freigeben gehen alle Artikel auf ungeprüft (seit 25.12.2026);
+   "Lieferung gebucht" ist optional und ändert nur die Bestellung, nie einen Artikel. */
 function blockiert(a){return false}
 function liste(cc){
   var offen=offenMap(),lines=[],ungeprueft=[],ohneMenge=[],aktiv=[];
@@ -594,12 +594,32 @@ async function freigeben(){
   var zeilen=lines.map(function(l){sum+=(l.a.preis||0)*l.menge;return {id:l.a.id,nr:l.a.nr||null,name:ln(l.a),einheit:l.a.einheit,menge:l.menge,preis:l.a.preis||0,ust:l.a.ust||7,meldung:l.extra?'sonder':l.a.status,lager:l.a.lager||null,anm:l.a.anmerkung||null}});
   var doc={datum:new Date().toISOString(),lieferung:nd?dayKey(nd.lieferung):null,von:S.who.trim(),status:'offen',summe:Math.round(sum*100)/100,zeilen:zeilen};
   S.busy=true;render();
-  try{var ref=S.db.collection('bestellungen').doc();await ref.set(doc);for(var i=0;i<lines.length;i++){if(lines[i].extra){try{await S.db.doc('artikel/'+lines[i].a.id).update({extra:null})}catch(e){}}else if(lines[i].ohne){try{await S.db.doc('artikel/'+lines[i].a.id).update({menge:lines[i].menge})}catch(e){}}}for(var k=0;k<lines.length;k++){if(!lines[k].extra){try{await S.db.doc('artikel/'+lines[k].a.id).update({status:null,geprueft:null,von:null})}catch(e){}}}S.override={};S.busy=false;toast('Bestellung gespeichert. Bestellte Artikel sind zurückgesetzt und können neu geprüft werden. Jetzt bei CC aufgeben.');showText(Object.assign({id:ref.id},doc))}
+  try{var ref=S.db.collection('bestellungen').doc();await ref.set(doc);for(var i=0;i<lines.length;i++){if(lines[i].extra){try{await S.db.doc('artikel/'+lines[i].a.id).update({extra:null})}catch(e){}}else if(lines[i].ohne){try{await S.db.doc('artikel/'+lines[i].a.id).update({menge:lines[i].menge})}catch(e){}}}S.override={};showText(Object.assign({id:ref.id},doc));toast('Bestellung gespeichert. Artikel werden zurückgesetzt …');var rest=await neueRunde();S.busy=false;toast(rest?rest+' Artikel noch nicht zurückgesetzt, Seite offen lassen.':'Alle Artikel stehen auf ungeprüft. Jetzt bei CC aufgeben.')}
   catch(e){S.busy=false;toast('Konnte nicht speichern: '+(e.message||e.code))}
   render();
 }
+/* Mit jeder ausgelösten Bestellung gehen alle Artikel auf ungeprüft, egal ob sie in der Bestellung standen (Miriam, 25.12.2026).
+   Die Schreibvorgänge laufen über S.pend: Warnung beim Schließen und neuer Versuch bei Funkloch wie bei jeder Eingabe. */
+async function neueRunde(){
+  var ids=[];
+  S.art.forEach(function(a){
+    if(!a.status&&!a.geprueft)return;
+    var f={status:null,geprueft:null,von:null};
+    Object.assign(a,f);S.pend[a.id]={f:f,laeuft:true};ids.push(a.id);
+  });
+  S.keep={};render();
+  for(var i=0;i<ids.length;i+=8){
+    await Promise.all(ids.slice(i,i+8).map(async function(id){
+      var p=S.pend[id];if(!p)return;
+      try{await schreibe('artikel',id,p.f,true);if(S.pend[id]===p)delete S.pend[id]}
+      catch(e){p.laeuft=false;p.fehler=true}
+    }));
+  }
+  epoch++;refreshAll();
+  return ids.filter(function(id){return S.pend[id]&&S.pend[id].fehler}).length;
+}
 function eingangDialog(o){
-  openModal('<h3>Lieferung buchen</h3><p class="muted" style="margin:0">Tatsächlich gelieferte Mengen eintragen. Vollständig gelieferte Artikel gelten danach als „Genug“, bei Teillieferung als „Knapp“.</p><div class="group">'+(o.zeilen||[]).map(function(z,i){
+  openModal('<h3>Lieferung buchen</h3><p class="muted" style="margin:0">Tatsächlich gelieferte Mengen eintragen. An den Artikeln ändert die Buchung nichts. Fehlt etwas, melde es unter „Prüfen“ als Knapp oder Leer.</p><div class="group">'+(o.zeilen||[]).map(function(z,i){
     return '<div class="row" style="grid-template-columns:1fr auto"><div><div class="nm">'+esc(z.name)+'</div><div class="sub">bestellt: '+nf(z.menge)+' × '+esc(z.einheit)+'</div></div><input class="rcv" id="rcv-'+i+'" type="number" inputmode="decimal" min="0" step="any" value="'+z.menge+'" aria-label="geliefert '+esc(z.name)+'" style="width:96px;text-align:center"></div>'}).join('')+'</div>'+
     '<div class="actions"><button class="btn primary" type="button" data-act="buche" data-id="'+esc(o.id)+'">Wareneingang buchen</button><button class="btn ghost" type="button" data-act="close">Abbrechen</button></div>');
 }
@@ -609,10 +629,6 @@ async function bucheEingang(id){
   var now=new Date().toISOString();
   S.busy=true;
   try{
-    for(var i=0;i<zeilen.length;i++){
-      var z=zeilen[i],a=S.art.get(z.id);
-      if(a&&z.erhalten>0)await S.db.doc('artikel/'+z.id).update({status:z.erhalten>=z.menge?'ok':'knapp',geprueft:now,von:S.who.trim()||null});
-    }
     await S.db.doc('bestellungen/'+id).update({status:'geliefert',geliefertAm:now,zeilen:zeilen});
     toast('Wareneingang gebucht');closeModal();
   }catch(e){toast('Buchung gestoppt: '+(e.message||e.code))}
@@ -718,11 +734,13 @@ function pollOnce(sub){
   });
 }
 function refreshAll(){return Promise.all(subs.map(pollOnce))}
-function writeDoc(coll,id,data,merge){
+function schreibe(coll,id,data,merge){
   return rpc('kz_set',{p_pin:PIN,p_coll:coll,p_id:id,p_data:data,p_merge:merge}).then(function(res){
     if(!res||!res.ok)throw fail((res&&res.err)||'Fehler');
-    epoch++;refreshAll();
   });
+}
+function writeDoc(coll,id,data,merge){
+  return schreibe(coll,id,data,merge).then(function(){epoch++;refreshAll()});
 }
 function newId(){return 'b'+Date.now().toString(36)+Math.random().toString(36).slice(2,6)}
 function docRef(coll,id){
