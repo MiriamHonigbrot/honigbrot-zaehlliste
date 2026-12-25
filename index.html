@@ -237,7 +237,12 @@ function schwelle(a){return a.schwelle!=null?a.schwelle:(a.min!=null?a.min:null)
 function schwellenText(a){var s=schwelle(a);if(s==null)return '';return s>0?'Knapp bei '+nf(s)+' oder weniger':'Knapp = nur noch eine Einheit, leer = nichts mehr'}
 function letzteBestellung(){var o=S.best.filter(function(x){return x.status!=='storniert'})[0];return o?new Date(o.datum):null}
 function roundStart(a,now){
-  var r=rhythmus(a);
+  // Andere Kanäle (Preuss, Supermarkt …): Die CC-Bestellung berührt sie nicht. Knapp/Leer bleibt stehen, bis jemand
+  // die Taste ändert oder „Besorgt“ tippt. „Genug“ gilt eine Woche, gezählt ab Sonntag, damit montags neu geprüft wird.
+  if(a.kanal!=='CC'){
+    if(a.status==='knapp'||a.status==='leer')return new Date(0);
+    var so=new Date(now);so.setHours(0,0,0,0);so.setDate(so.getDate()-so.getDay());return so;
+  }
   // Wöchentliche Prüfung: Die Einsortierung bleibt stehen, bis die Bestellung abgeschickt (freigegeben) wurde.
   // Erst danach beginnt die nächste Runde. Sicherung: nach 14 Tagen ohne Bestellung gilt eine Prüfung als veraltet.
   var grenze=new Date(now.getTime()-14*86400000),lb=letzteBestellung();
@@ -262,18 +267,20 @@ function nextCheck(now){
   }
   return null;
 }
+/* Unterwegs ist eine Bestellung bis einschließlich Liefertag. Eine Lieferbuchung gibt es nicht mehr. */
+function unterwegs(o){return o.status!=='storniert'&&!!o.lieferung&&o.lieferung>=dayKey(new Date())}
 function offenMap(){
   var m={};
-  S.best.filter(function(o){return o.status==='offen'}).forEach(function(o){(o.zeilen||[]).forEach(function(z){m[z.id]=(m[z.id]||0)+Number(z.menge||0)})});
+  S.best.filter(unterwegs).forEach(function(o){(o.zeilen||[]).forEach(function(z){m[z.id]=(m[z.id]||0)+Number(z.menge||0)})});
   return m;
 }
-/* Eine aufgegebene Bestellung blockiert keinen Artikel. Beim Freigeben gehen alle Artikel auf ungeprüft (seit 25.12.2026);
-   "Lieferung gebucht" ist optional und ändert nur die Bestellung, nie einen Artikel. */
+/* Eine aufgegebene Bestellung blockiert keinen Artikel. Beim Freigeben gehen alle CC-Artikel auf ungeprüft (seit 25.12.2026);
+   Die Lieferung hat keine Auswirkung auf Artikel. */
 function blockiert(a){return false}
 function liste(cc){
   var offen=offenMap(),lines=[],ungeprueft=[],ohneMenge=[],aktiv=[];
   var extras=[];
-  S.art.forEach(function(a){if(a.aktiv===false||((a.kanal==='CC')!==cc))return;if(istStandard(a))aktiv.push(a);else if(a.extra&&!offen[a.id])extras.push(a)});
+  S.art.forEach(function(a){if(a.aktiv===false||((a.kanal==='CC')!==cc))return;if(istStandard(a))aktiv.push(a);else if(a.extra)extras.push(a)});
   sorted(aktiv).forEach(function(a){
     if(needsCheck(a))ungeprueft.push(a);
     if(a.status!=='knapp'&&a.status!=='leer')return;
@@ -392,7 +399,7 @@ function viewBestellen(){
       var a=l.a;
       if(a.lager!==cur){cur=a.lager;html+='<tr><td colspan="4" style="background:var(--surface2);font-family:var(--display);font-size:12px;letter-spacing:.1em;text-transform:uppercase">'+esc(cur)+'</td></tr>'}
       var s=(a.preis||0)*l.menge;net+=s;brut+=s*(1+(a.ust||7)/100);
-      html+='<tr><td><div class="nm">'+esc(ln(a))+'</div><div class="sub">'+esc(nrtxt(a))+' · '+esc(a.einheit)+(l.extra&&a.extra.anlass?' · '+esc(a.extra.anlass):'')+(l.ohne?' · Menge prüfen':'')+(v.offen[a.id]?' · in offener Bestellung: '+nf(v.offen[a.id]):'')+(a.anmerkung?' · '+esc(a.anmerkung):'')+'</div></td><td>'+(l.extra?'<span class="pill sonder">Sonderbedarf</span>':'<span class="pill '+a.status+'">'+STAT[a.status]+'</span>')+'</td>'+
+      html+='<tr><td><div class="nm">'+esc(ln(a))+'</div><div class="sub">'+esc(nrtxt(a))+' · '+esc(a.einheit)+(l.extra&&a.extra.anlass?' · '+esc(a.extra.anlass):'')+(l.ohne?' · Menge prüfen':'')+(v.offen[a.id]?' · schon unterwegs: '+nf(v.offen[a.id]):'')+(a.anmerkung?' · '+esc(a.anmerkung):'')+'</div></td><td>'+(l.extra?'<span class="pill sonder">Sonderbedarf</span>':'<span class="pill '+a.status+'">'+STAT[a.status]+'</span>')+'</td>'+
         '<td class="r"><input class="ovr'+(l.ohne?' check':'')+'" id="o-'+esc(a.id)+'" type="number" inputmode="decimal" min="0" step="'+(Number(a.schritt)||1)+'" value="'+l.menge+'" data-id="'+esc(a.id)+'" aria-label="Menge '+esc(a.name)+'"></td>'+
         '<td class="r" id="p-'+esc(a.id)+'">'+eur(s)+'</td></tr>';
     });
@@ -402,19 +409,17 @@ function viewBestellen(){
     html+='<div class="tot"><div>Summe netto <b id="sumnet">'+eur(net)+'</b> · brutto ca. <span id="sumbrut">'+eur(brut)+'</span></div><button class="btn primary" type="button" data-act="freigeben"'+(S.canWrite&&!S.busy?'':' disabled')+'>'+(S.confirmZero?'Trotzdem freigeben':'Bestellung freigeben')+'</button></div>';
   }
   html+=andereHtml();
-  var offene=S.best.filter(function(o){return o.status==='offen'});
-  html+='<h2>Aufgegebene Bestellungen (Lieferung buchen ist optional)</h2><div class="group">'+(offene.length?offene.map(orderHtml).join(''):'<div class="empty">Keine offene Bestellung.</div>')+'</div>';
-  var alt=S.best.filter(function(o){return o.status!=='offen'}).slice(0,6);
-  if(alt.length)html+='<h2>Zuletzt abgeschlossen</h2><div class="group">'+alt.map(orderHtml).join('')+'</div>';
+  var letzte=S.best.slice(0,5);
+  html+='<h2>Letzte Bestellungen</h2><div class="group">'+(letzte.length?letzte.map(orderHtml).join(''):'<div class="empty">Noch keine Bestellung.</div>')+'</div>';
   $('#view').innerHTML=html;
 }
 function orderHtml(o){
   var d=new Date(o.datum);
-  var st=o.status==='offen'?'<span class="flag">offen</span>':(o.status==='geliefert'?'<span class="flag off">geliefert</span>':'<span class="flag off">storniert</span>');
+  var st=o.status==='storniert'?'<span class="flag off">storniert</span>':(unterwegs(o)?'<span class="flag">unterwegs</span>':'');
   return '<div class="order"><div><span class="nm">Bestellung vom '+fdate(d,{day:'2-digit',month:'2-digit',year:'numeric'})+'</span> '+st+
     '<div class="sub">Lieferung '+(o.lieferung?fdate(parseDay(o.lieferung)):'–')+' · '+(o.zeilen||[]).length+' Positionen · '+eur(o.summe)+(o.von?' · '+esc(o.von):'')+'</div></div>'+
     '<div class="actions"><button class="btn small" type="button" data-act="text" data-id="'+esc(o.id)+'">Bestelltext</button>'+
-    (o.status==='offen'?'<button class="btn small primary" type="button" data-act="eingang" data-id="'+esc(o.id)+'"'+(S.canWrite?'':' disabled')+'>Lieferung gebucht</button><button class="btn small ghost" type="button" data-act="storno" data-id="'+esc(o.id)+'"'+(S.canWrite?'':' disabled')+'>Stornieren</button>':'')+'</div></div>';
+    (unterwegs(o)?'<button class="btn small ghost" type="button" data-act="storno" data-id="'+esc(o.id)+'"'+(S.canWrite?'':' disabled')+'>Stornieren</button>':'')+'</div></div>';
 }
 /* Artikel, die nicht bei Chefs Culinar bestellt werden (Getränke, Supermarkt): stehen im Bestellen-Reiter unter dem CC-Vorschlag. */
 function andereHtml(){
@@ -594,16 +599,17 @@ async function freigeben(){
   var zeilen=lines.map(function(l){sum+=(l.a.preis||0)*l.menge;return {id:l.a.id,nr:l.a.nr||null,name:ln(l.a),einheit:l.a.einheit,menge:l.menge,preis:l.a.preis||0,ust:l.a.ust||7,meldung:l.extra?'sonder':l.a.status,lager:l.a.lager||null,anm:l.a.anmerkung||null}});
   var doc={datum:new Date().toISOString(),lieferung:nd?dayKey(nd.lieferung):null,von:S.who.trim(),status:'offen',summe:Math.round(sum*100)/100,zeilen:zeilen};
   S.busy=true;render();
-  try{var ref=S.db.collection('bestellungen').doc();await ref.set(doc);for(var i=0;i<lines.length;i++){if(lines[i].extra){try{await S.db.doc('artikel/'+lines[i].a.id).update({extra:null})}catch(e){}}else if(lines[i].ohne){try{await S.db.doc('artikel/'+lines[i].a.id).update({menge:lines[i].menge})}catch(e){}}}S.override={};showText(Object.assign({id:ref.id},doc));toast('Bestellung gespeichert. Artikel werden zurückgesetzt …');var rest=await neueRunde();S.busy=false;toast(rest?rest+' Artikel noch nicht zurückgesetzt, Seite offen lassen.':'Alle Artikel stehen auf ungeprüft. Jetzt bei CC aufgeben.')}
+  try{var ref=S.db.collection('bestellungen').doc();await ref.set(doc);for(var i=0;i<lines.length;i++){if(lines[i].extra){try{await S.db.doc('artikel/'+lines[i].a.id).update({extra:null})}catch(e){}}else if(lines[i].ohne){try{await S.db.doc('artikel/'+lines[i].a.id).update({menge:lines[i].menge})}catch(e){}}}S.override={};showText(Object.assign({id:ref.id},doc));toast('Bestellung gespeichert. Artikel werden zurückgesetzt …');var rest=await neueRunde();S.busy=false;toast(rest?rest+' Artikel noch nicht zurückgesetzt, Seite offen lassen.':'Alle CC-Artikel stehen auf ungeprüft. Jetzt bei CC aufgeben.')}
   catch(e){S.busy=false;toast('Konnte nicht speichern: '+(e.message||e.code))}
   render();
 }
-/* Mit jeder ausgelösten Bestellung gehen alle Artikel auf ungeprüft, egal ob sie in der Bestellung standen (Miriam, 25.12.2026).
+/* Mit jeder ausgelösten Bestellung gehen alle CC-Artikel auf ungeprüft, egal ob sie in der Bestellung standen; andere Kanäle
+   bleiben unberührt (Miriam, 25.12.2026).
    Die Schreibvorgänge laufen über S.pend: Warnung beim Schließen und neuer Versuch bei Funkloch wie bei jeder Eingabe. */
 async function neueRunde(){
   var ids=[];
   S.art.forEach(function(a){
-    if(!a.status&&!a.geprueft)return;
+    if(a.kanal!=='CC'||(!a.status&&!a.geprueft))return;
     var f={status:null,geprueft:null,von:null};
     Object.assign(a,f);S.pend[a.id]={f:f,laeuft:true};ids.push(a.id);
   });
@@ -617,22 +623,6 @@ async function neueRunde(){
   }
   epoch++;refreshAll();
   return ids.filter(function(id){return S.pend[id]&&S.pend[id].fehler}).length;
-}
-function eingangDialog(o){
-  openModal('<h3>Lieferung buchen</h3><p class="muted" style="margin:0">Tatsächlich gelieferte Mengen eintragen. An den Artikeln ändert die Buchung nichts. Fehlt etwas, melde es unter „Prüfen“ als Knapp oder Leer.</p><div class="group">'+(o.zeilen||[]).map(function(z,i){
-    return '<div class="row" style="grid-template-columns:1fr auto"><div><div class="nm">'+esc(z.name)+'</div><div class="sub">bestellt: '+nf(z.menge)+' × '+esc(z.einheit)+'</div></div><input class="rcv" id="rcv-'+i+'" type="number" inputmode="decimal" min="0" step="any" value="'+z.menge+'" aria-label="geliefert '+esc(z.name)+'" style="width:96px;text-align:center"></div>'}).join('')+'</div>'+
-    '<div class="actions"><button class="btn primary" type="button" data-act="buche" data-id="'+esc(o.id)+'">Wareneingang buchen</button><button class="btn ghost" type="button" data-act="close">Abbrechen</button></div>');
-}
-async function bucheEingang(id){
-  var o=S.best.find(function(x){return x.id===id});if(!o)return;
-  var zeilen=(o.zeilen||[]).map(function(z,i){var v=num((document.getElementById('rcv-'+i)||{}).value);return Object.assign({},z,{erhalten:v==null?z.menge:v})});
-  var now=new Date().toISOString();
-  S.busy=true;
-  try{
-    await S.db.doc('bestellungen/'+id).update({status:'geliefert',geliefertAm:now,zeilen:zeilen});
-    toast('Wareneingang gebucht');closeModal();
-  }catch(e){toast('Buchung gestoppt: '+(e.message||e.code))}
-  S.busy=false;render();
 }
 async function saveArtikel(id){
   var g=function(x){return document.getElementById(x)||{value:'',checked:x==='e-aktiv'||x==='e-ok'}};
@@ -666,8 +656,6 @@ var actions={
   freigeben:freigeben,
   text:function(d){var o=S.best.find(function(x){return x.id===d.id});if(o)showText(o)},
   copytxt:function(){var t=document.getElementById('txt');copy(t.value,t)},
-  eingang:function(d){var o=S.best.find(function(x){return x.id===d.id});if(o)eingangDialog(o)},
-  buche:function(d){bucheEingang(d.id)},
   storno:async function(d){try{await S.db.doc('bestellungen/'+d.id).update({status:'storniert'});toast('Bestellung storniert')}catch(e){toast('Fehler: '+(e.message||e.code))}},
   gekauft:function(d){gekauft(d.id)},
   sondernew:function(){sonderDialog(null)},
